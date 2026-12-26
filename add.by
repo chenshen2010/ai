@@ -1,0 +1,154 @@
+import os
+from flask import Flask, request, jsonify, render_template_string
+from openai import OpenAI
+
+app = Flask(__name__)
+client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+
+HTML = """
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的AI助手</title>
+<style>
+body {
+    font-family: Arial;
+    background: #f1f5f9;
+    margin: 0;
+}
+main {
+    max-width: 600px;
+    margin: 30px auto;
+    padding: 15px;
+}
+h2 { text-align: center; }
+#chat {
+    background: white;
+    border-radius: 12px;
+    padding: 15px;
+    min-height: 350px;
+}
+.msg {
+    padding: 12px;
+    margin: 10px 0;
+    border-radius: 10px;
+    white-space: pre-wrap;
+}
+.user { background: #dbeafe; }
+.bot { background: #e2e8f0; }
+form { display: flex; gap: 8px; margin-top: 12px; }
+input {
+    flex: 1;
+    padding: 12px;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    min-width: 0;
+}
+button {
+    padding: 12px;
+    background: #2563eb;
+    color: white;
+    border: 0;
+    border-radius: 8px;
+}
+</style>
+</head>
+<body>
+<main>
+<h2>我的 AI 助手</h2>
+<div id="chat">
+<div class="msg bot">你好！有什么可以帮你？</div>
+</div>
+<form id="form">
+<input id="message" placeholder="输入消息..." required>
+<button>发送</button>
+</form>
+</main>
+<script>
+const chat = document.getElementById("chat");
+const form = document.getElementById("form");
+const input = document.getElementById("message");
+let history = [];
+
+form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message) return;
+
+    input.value = "";
+    addMessage("user", message);
+    const loading = addMessage("bot", "正在思考...");
+
+    try {
+        const response = await fetch("/chat", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({message, history})
+        });
+
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+
+        loading.textContent = data.reply;
+        history.push(
+            {role: "user", content: message},
+            {role: "assistant", content: data.reply}
+        );
+    } catch (error) {
+        loading.textContent = "请求失败：" + error.message;
+    }
+});
+
+function addMessage(type, text) {
+    const div = document.createElement("div");
+    div.className = "msg " + type;
+    div.textContent = text;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    return div;
+}
+</script>
+</body>
+</html>
+"""
+
+@app.route("/")
+def home():
+    return render_template_string(HTML)
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    if not os.environ.get("OPENAI_API_KEY"):
+        return jsonify(error="服务器尚未配置API密钥"), 503
+
+    data = request.get_json() or {}
+    message = data.get("message", "").strip()
+    history = data.get("history", [])
+
+    if not message or len(message) > 4000:
+        return jsonify(error="消息为空或过长"), 400
+
+    messages = [
+        {"role": "system", "content": "你是一个友好、准确的中文AI助手。"}
+    ]
+
+    for item in history[-10:]:
+        if isinstance(item, dict) and item.get("role") in ["user", "assistant"] and isinstance(item.get("content"), str):
+            messages.append({
+                "role": item["role"],
+                "content": item["content"][:4000]
+            })
+
+    messages.append({"role": "user", "content": message})
+
+    try:
+        result = client.responses.create(
+            model="gpt-4.1-mini",
+            input=messages
+        )
+        return jsonify(reply=result.output_text)
+    except Exception:
+        app.logger.exception("API request failed")
+        return jsonify(error="AI服务暂时不可用，请稍后再试"), 502
